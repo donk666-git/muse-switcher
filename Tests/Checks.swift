@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 @main
@@ -47,6 +48,37 @@ struct Checks {
             check((try? Account.parse(data)) == nil, "Unexpectedly accepted invalid config")
         }
         check((try? Account.parse(Data("{".utf8))) == nil, "Corrupt JSON")
+        // Negative coordinates simulate a display on the left of the primary one.
+        let screen = CGRect(x: -1440, y: 60, width: 1440, height: 840)
+        let vertical = CGSize(width: 38, height: 168)
+        let horizontal = CGSize(width: 168, height: 38)
+        let presets: [(Edge, CGPoint)] = [
+            (.left, CGPoint(x: -1432, y: 396)), (.right, CGPoint(x: -46, y: 396)),
+            (.top, CGPoint(x: -804, y: 854)), (.bottom, CGPoint(x: -804, y: 68))
+        ]
+        for (edge, origin) in presets {
+            let dock = Placement(centeredOn: edge)
+            let size = dock.vertical ? vertical : horizontal
+            let rect = dock.frame(size: size, in: screen)
+            check(rect.origin == origin, "Centered preset and margin")
+            check(Edge.nearest(to: rect, in: screen) == edge, "Edge detection")
+            let data = try JSONEncoder().encode(dock)
+            let restored = try JSONDecoder().decode(Placement.self, from: data)
+            check(restored.frame(size: size, in: screen) == rect, "Restore after restart")
+        }
+        let floating = CGRect(x: -950, y: 250, width: 38, height: 168)
+        check(Edge.nearest(to: floating, in: screen) == nil, "Free placement")
+        let free = Placement(frame: floating, in: screen, vertical: true, edge: nil)
+        check(free.vertical && free.frame(size: vertical, in: screen) == floating, "Keep orientation")
+        let right = Placement(frame: floating, in: screen, vertical: false, edge: .right)
+        check(right.vertical, "Horizontal to vertical")
+        let expanded = right.frame(size: CGSize(width: 84, height: 168), in: screen)
+        check(expanded.maxX == screen.maxX - 8 && expanded.midY == floating.midY, "Names expand inward")
+        let smaller = CGRect(x: 0, y: 0, width: 800, height: 550)
+        check(smaller.contains(right.frame(size: vertical, in: smaller)), "Screen resize")
+        let outside = CGRect(x: -2000, y: 950, width: 38, height: 168)
+        let clamped = Placement(frame: outside, in: screen, vertical: true, edge: nil)
+        check(screen.contains(clamped.frame(size: vertical, in: screen)), "Clamp missing display")
         print("Passed \(checks) checks.")
     }
 }

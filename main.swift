@@ -7,22 +7,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var accounts = [Account]()
     private var bar: Bar?
     private let defaults = UserDefaults.standard
-    private var named: Bool { defaults.bool(forKey: "showsAccountNames") }
+    private var placement = Placement(centeredOn: .top)
+    private var nameKey: String {
+        placement.vertical ? "showsVerticalNames" : "showsAccountNames"
+    }
+    private var named: Bool { defaults.bool(forKey: nameKey) }
+    private var legacyOrigin: NSPoint?
+
+    private func screenID(_ screen: NSScreen) -> Int? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue
+    }
+    private var preferredScreen: NSScreen? {
+        if let origin = legacyOrigin, let found = NSScreen.screens.first(where: { $0.frame.contains(origin) }) {
+            return found
+        }
+        let id = defaults.integer(forKey: "barDisplay")
+        return NSScreen.screens.first { screenID($0) == id } ?? panel.screen ?? NSScreen.main
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = true
         panel.isReleasedWhenClosed = false
         switcher.onError = { [weak self] message in self?.showError(message) }
+        if let data = defaults.data(forKey: "barPlacement"),
+           let saved = try? JSONDecoder().decode(Placement.self, from: data) {
+            placement = saved
+        } else if let saved = defaults.string(forKey: "barOrigin") {
+            let parts = saved.split(separator: ",").compactMap { Double($0) }
+            if parts.count == 2 && parts.allSatisfy({ $0.isFinite }) {
+                legacyOrigin = NSPoint(x: parts[0], y: parts[1])
+            }
+        }
         reload()
         panel.orderFrontRegardless()
         let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(moved), name: NSWindow.didMoveNotification, object: panel)
         center.addObserver(self, selector: #selector(screensChanged),
                            name: NSApplication.didChangeScreenParametersNotification, object: nil)
         let workspace = NSWorkspace.shared.notificationCenter
@@ -45,29 +69,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func rebuildBar() {
-        let oldFrame = bar == nil ? nil : panel.frame
-        var view = Bar(accounts: accounts, named: named, menu: makeMenu())
-        if let screen = panel.screen ?? NSScreen.main, view.frame.width > screen.visibleFrame.width - 8 {
-            view = Bar(accounts: accounts, named: false, menu: makeMenu())
+    private func rebuildBar(on display: NSScreen? = nil) {
+        guard let screen = display ?? preferredScreen else { return }
+        let area = screen.visibleFrame
+        func makeView(named: Bool) -> Bar {
+            Bar(accounts: accounts, named: named, menu: makeMenu(), vertical: placement.vertical)
+        }
+        var view = makeView(named: named)
+        if view.frame.width > area.width - 2 * Placement.margin { view = makeView(named: false) }
+        if let origin = legacyOrigin {
+            legacyOrigin = nil
+            let old = NSRect(origin: origin, size: view.frame.size)
+            let edge = Edge.nearest(to: old, in: area)
+            placement = Placement(frame: old, in: area, vertical: false,
+                                  edge: edge?.vertical == false ? edge : nil)
+            savePlacement(on: screen)
+            view.menu?.items.forEach { item in
+                if let edge = item.representedObject as? Edge {
+                    item.state = edge == placement.edge ? .on : .off
+                }
+            }
         }
         view.onSelect = { [weak self] row in
             guard let self else { return }
             self.switcher.select(row, in: self.accounts)
         }
+        view.onMove = { [weak self] rect, point, ended in
+            self?.drag(rect, pointer: point, ended: ended)
+        }
         bar = view
-        let size = view.frame.size
-        panel.setContentSize(size)
+        panel.setFrame(placement.frame(size: view.frame.size, in: area), display: false)
         panel.contentView = view
-        if let oldFrame {
-            position(NSPoint(x: oldFrame.midX - size.width/2, y: oldFrame.minY))
-        } else if let saved = defaults.string(forKey: "barOrigin") {
-            let parts = saved.split(separator: ",").compactMap { Double($0) }
-            if parts.count == 2 && parts.allSatisfy({ $0.isFinite }) {
-                position(NSPoint(x: parts[0], y: parts[1]))
-            } else { centerAtTop() }
-        } else { centerAtTop() }
+        panel.invalidateShadow()
         updateSelection()
+    }
+
+    private func savePlacement(on screen: NSScreen) {
+        defaults.set(try? JSONEncoder().encode(placement), forKey: "barPlacement")
+        defaults.set(screenID(screen), forKey: "barDisplay")
+    }
+    private func drag(_ rect: NSRect, pointer: NSPoint, ended: Bool) {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) })
+                ?? panel.screen ?? NSScreen.main else { return }
+        if !ended {
+            panel.setFrameOrigin(rect.origin)
+            return
+        }
+        let area = screen.visibleFrame
+        let edge = Edge.nearest(to: rect, in: area)
+        placement = Placement(frame: rect, in: area, vertical: placement.vertical, edge: edge)
+        savePlacement(on: screen)
+        rebuildBar(on: screen)
     }
 
     @objc private func updateSelection() {
@@ -83,7 +135,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return item
         }
         item("显示账号名称", #selector(toggleNames)).state = named ? .on : .off
-        _ = item("移到屏幕顶部中央", #selector(centerAtTop))
+        menu.addItem(.separator())
+        for edge in Edge.allCases {
+            let option = item(edge.title, #selector(dock(_:)))
+            option.representedObject = edge
+            option.state = edge == placement.edge ? .on : .off
+        }
         menu.addItem(.separator())
         _ = item("打开配置文件夹…", #selector(openFolder))
         _ = item("重新载入配置", #selector(reload))
@@ -92,29 +149,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
     @objc private func toggleNames() {
-        defaults.set(!named, forKey: "showsAccountNames")
+        defaults.set(!named, forKey: nameKey)
         rebuildBar()
     }
     @objc private func openFolder() { NSWorkspace.shared.open(Account.folder) }
     @objc private func quit() { NSApp.terminate(nil) }
 
-    @objc private func centerAtTop() {
-        guard let screen = panel.screen ?? NSScreen.main else { return }
-        let f = screen.visibleFrame
-        position(NSPoint(x: f.midX - panel.frame.width/2, y: f.maxY - panel.frame.height - 6))
+    @objc private func dock(_ sender: NSMenuItem) {
+        guard let edge = sender.representedObject as? Edge, let screen = panel.screen ?? NSScreen.main else { return }
+        placement = Placement(centeredOn: edge)
+        savePlacement(on: screen)
+        rebuildBar(on: screen)
     }
-    private func position(_ origin: NSPoint) {
-        let rect = NSRect(origin: origin, size: panel.frame.size)
-        let screen = NSScreen.screens.first { $0.frame.intersects(rect) } ?? NSScreen.main
-        guard let f = screen?.visibleFrame.insetBy(dx: 4, dy: 4) else { return }
-        panel.setFrameOrigin(NSPoint(x: max(f.minX, min(origin.x, f.maxX - rect.width)).rounded(),
-                                     y: max(f.minY, min(origin.y, f.maxY - rect.height)).rounded()))
-    }
-    @objc private func screensChanged() { position(panel.frame.origin) }
-    @objc private func moved() {
-        let o = panel.frame.origin
-        defaults.set("\(o.x),\(o.y)", forKey: "barOrigin")
-    }
+    @objc private func screensChanged() { rebuildBar() }
 
     private func showError(_ message: String) {
         let alert = NSAlert()

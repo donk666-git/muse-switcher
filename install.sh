@@ -26,7 +26,7 @@ cp Info.plist "$app/Contents/"
 cp accounts.example.json "$app/Contents/Resources/"
 echo "正在编译 Muse 切换栏…"
 xcrun swiftc -O -target "$(uname -m)-apple-macos12.0" \
-  Accounts.swift Switching.swift Bar.swift main.swift -o "$app/Contents/MacOS/Muse切换栏"
+  Accounts.swift Layout.swift Switching.swift Bar.swift main.swift -o "$app/Contents/MacOS/Muse切换栏"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 if [ -e "$name" ]; then mv "$name" "$temp/previous"; fi
