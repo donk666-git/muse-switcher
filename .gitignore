@@ -1,0 +1,19 @@
+# Only source files, tests and the public preview belong in this repository.
+/*
+!/.gitignore
+!/Info.plist
+!/main.swift
+!/Accounts.swift
+!/Switching.swift
+!/Bar.swift
+!/install.sh
+!/README.md
+!/LICENSE
+!/accounts.example.json
+!/Tests/
+/Tests/*
+!/Tests/Checks.swift
+!/Tests/run.sh
+!/docs/
+/docs/*
+!/docs/preview.png
